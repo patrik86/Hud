@@ -64,7 +64,7 @@ const state = {model:null, ocr:null, ocrOn:true, ocrBusy:false, tracks:[], nextI
 
 /* ---------- Start ---------- */
 $('go').onclick = async () => {
-  const st = $('status');
+  const st = $('status'); let tick;
   try {
     st.textContent = 'Startar kamera…';
     const stream = await navigator.mediaDevices.getUserMedia({audio:false,
@@ -72,16 +72,33 @@ $('go').onclick = async () => {
     video.srcObject = stream; await video.play();
     startGPS();
     try { await navigator.wakeLock?.request('screen'); } catch(e){}
-    st.textContent = 'Laddar fordonsmodell…';
-    await tf.ready();
-    state.model = await cocoSsd.load({base:'lite_mobilenet_v2'});
-    st.textContent = 'Laddar plåtläsare…';
-    state.ocr = await Tesseract.createWorker('eng');
-    await state.ocr.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', tessedit_pageseg_mode:'11'});
+    const t0 = Date.now(); let step = 'Förbereder grafik';
+    tick = setInterval(() => st.textContent = `${step}… ${Math.round((Date.now()-t0)/1000)} s`, 500);
+    const limit = (p, s, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + ' svarade inte på ' + s + ' s')), s*1000))]);
+    if (typeof tf === 'undefined' || typeof cocoSsd === 'undefined') throw new Error('biblioteken laddades inte – kolla nätet och ladda om');
+    let backend = 'webgl';
+    try { await limit(tf.setBackend('webgl'), 15, 'WebGL'); await tf.ready(); }
+    catch (e) { backend = 'cpu'; await tf.setBackend('cpu'); await tf.ready(); }
+    state.backend = backend;
+    step = 'Laddar fordonsmodell (' + backend + ')';
+    state.model = await limit(cocoSsd.load({base:'lite_mobilenet_v2'}), 90, 'Fordonsmodellen');
+    step = 'Testkör modellen';
+    await limit(state.model.detect(video), 60, 'Första körningen');
+    clearInterval(tick);
     $('start').style.display = 'none';
     requestAnimationFrame(loop);
+    // Plåtläsaren laddas i bakgrunden – appen startar utan att vänta på den
+    (async () => {
+      try {
+        if (typeof Tesseract === 'undefined') throw 0;
+        const w = await Tesseract.createWorker('eng');
+        await w.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', tessedit_pageseg_mode:'11'});
+        state.ocr = w;
+      } catch (e) { state.ocrFail = true; }
+    })();
   } catch (e) {
-    st.textContent = 'Fel: ' + (e.message || e) + ' — kontrollera att sidan öppnas via https och att kamera är tillåten.';
+    clearInterval(tick);
+    st.textContent = 'Fel: ' + (e.message || e) + ' — ladda om sidan och försök igen. Stäng av Strömsparläge om det är på.';
   }
 };
 
@@ -264,8 +281,8 @@ function draw(W, H, t){
   txt(recOn ? `● REC ${hms((Date.now()-state.recStart)/1000)}` : 'LIVE // STANDBY', R, y, 24*s, recOn && (t/500|0)%2 ? RED : recOn ? '#fff' : INK, 'right', 700); y += lh;
   const mov = state.tracks.filter(x => x.moving > .4).length;
   txt(`VEH ${pad(state.tracks.length,2)}  RÖRLIGA ${pad(mov,2)}`, R, y, 18*s, INK, 'right'); y += lh;
-  txt(`PLÅTAR ${pad(state.reads.length,2)}  ${state.ocrOn ? 'OCR PÅ' : 'OCR AV'}`, R, y, 18*s, state.ocrOn ? AMB : DIM, 'right'); y += lh;
-  txt(`DET ${state.fps.toFixed(1)} HZ`, R, y, 16*s, DIM, 'right');
+  txt(`PLÅTAR ${pad(state.reads.length,2)}  ${!state.ocrOn ? 'OCR AV' : state.ocr ? 'OCR PÅ' : state.ocrFail ? 'OCR FEL' : 'OCR LADDAR'}`, R, y, 18*s, state.ocrOn ? AMB : DIM, 'right'); y += lh;
+  txt(`DET ${state.fps.toFixed(1)} HZ // ${(state.backend||'').toUpperCase()}`, R, y, 16*s, DIM, 'right');
 
   /* nederkant */
   const portrait = H > W, pw = portrait ? W - 2*m : Math.min(W*.42, 820*s), ph = 300*s;
