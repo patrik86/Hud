@@ -15,8 +15,9 @@
   html,body{margin:0;height:100%;background:#000;color:var(--ink);font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;overflow:hidden}
   #view{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
   video{display:none}
-  .bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;justify-content:center;align-items:center;
-       padding:12px 12px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.75))}
+  .bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:8px;justify-content:center;align-items:center;
+       padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:rgba(0,0,0,.82);border-top:1px solid #2a2f34}
+  .bar button{min-height:40px;font-size:12px;padding:0 12px;flex:1;max-width:130px;justify-content:center}
   button,a.btn{font:700 14px/1 "JetBrains Mono",monospace;letter-spacing:.04em;color:var(--ink);background:rgba(20,22,24,.85);
        border:1px solid #3a4046;border-radius:10px;min-height:46px;padding:0 16px;display:inline-flex;align-items:center;gap:8px;text-decoration:none}
   button:active{transform:scale(.97)}
@@ -99,6 +100,11 @@ const OBJ = {
  'teddy bear':['GOSEDJUR','FÖREMÅL','Gosedjur.'], 'hair drier':['HÅRTORK','ELEKTRONIK','Elapparat.'], toothbrush:['TANDBORSTE','FÖREMÅL','Tandborste.']
 };
 const CAT_COL = {FORDON:'#ff3b30', MÄNNISKA:'#ffb400', DJUR:'#34d399', TRAFIK:'#60a5fa', RÄDDNING:'#ff3b30'};
+const THR = {train:.8, airplane:.8, boat:.75, elephant:.85, bear:.85, zebra:.85, giraffe:.85, sheep:.7, cow:.7, horse:.7,
+  kite:.75, surfboard:.75, skis:.75, snowboard:.75, frisbee:.75, 'baseball bat':.75, 'baseball glove':.75, 'hot dog':.75, 'tennis racket':.7,
+  tie:.7, toilet:.7, bed:.7, 'parking meter':.7, 'fire hydrant':.6, 'stop sign':.6, person:.5};
+const thr = c => THR[c] || .55;
+const SHOW_HITS = 3;
 const colOf = c => CAT_COL[(OBJ[c]||[])[1]] || '#7dd3fc';
 const state = {model:null, ocr:null, ocrOn:true, ocrBusy:false, tracks:[], nextId:1, reads:[], frame:0,
   gps:null, weather:null, wxFetched:0, rec:null, chunks:[], recStart:0, lastDet:0, detBusy:false, fps:0};
@@ -200,9 +206,9 @@ async function detect(){
       if (best) {
         const dx = (p.bbox[0]+p.bbox[2]/2) - (best.box[0]+best.box[2]/2);
         best.moving = best.moving*.7 + (Math.abs(dx) > p.bbox[2]*.04 ? .3 : 0);
-        best.box = p.bbox; best.score = p.score; best.cls = p.class; best.seen = now; used.add(best);
-      } else {
-        const t = {id:state.nextId++, box:p.bbox, draw:[...p.bbox], score:p.score, cls:p.class, seen:now, born:now, moving:0, plate:null, pconf:0, tries:0};
+        best.box = p.bbox; best.score = p.score; best.cls = p.class; best.seen = now; best.hits++; used.add(best);
+      } else if (p.score >= thr(p.class)) {
+        const t = {hits:1, id:state.nextId++, box:p.bbox, draw:[...p.bbox], score:p.score, cls:p.class, seen:now, born:now, moving:0, plate:null, pconf:0, tries:0};
         state.tracks.push(t); used.add(t);
       }
     }
@@ -231,7 +237,7 @@ function thumb(t){
 }
 async function readPlate(){
   if (!state.ocrOn || state.ocrBusy || !state.ocr) return;
-  const cand = state.tracks.filter(t => VEH[t.cls] && !t.plate && t.tries < 6 && t.box[2] > video.videoWidth*.12)
+  const cand = state.tracks.filter(t => t.hits >= SHOW_HITS && VEH[t.cls] && !t.plate && t.tries < 6 && t.box[2] > video.videoWidth*.12)
                            .sort((a,b) => b.box[2]*b.box[3] - a.box[2]*a.box[3])[0];
   if (!cand) return;
   state.ocrBusy = true; cand.tries++; cand.reading = true;
@@ -280,6 +286,22 @@ function panel(x, y, w, h, title, right, s){
   if (right) txt(right, x+w-14*s, y+30*s, 17*s, DIM, 'right');
 }
 
+/* Synlig del av videon (skärmen beskär bilden) */
+function view(W, H){
+  const sw = innerWidth, sh = innerHeight, k = Math.max(sw/W, sh/H);
+  const ox = (W*k - sw)/2/k, oy = (H*k - sh)/2/k, bar = document.querySelector('.bar').getBoundingClientRect().height;
+  return {k, ox, oy, x0:ox, y0:oy, x1:W-ox, y1:H-oy-bar/k};
+}
+state.aim = null; state.lockId = null;
+cv.addEventListener('pointerdown', e => {
+  const W = cv.width, H = cv.height; if (!W) return;
+  const v = view(W, H), x = v.ox + e.clientX/v.k, y = v.oy + e.clientY/v.k;
+  const hit = state.tracks.filter(t => t.hits >= SHOW_HITS && x > t.draw[0] && x < t.draw[0]+t.draw[2] && y > t.draw[1] && y < t.draw[1]+t.draw[3])
+                          .sort((a,b) => a.draw[2]*a.draw[3] - b.draw[2]*b.draw[3])[0];
+  if (hit && hit.id === state.lockId) { state.lockId = null; state.aim = null; }      // tryck igen = släpp, sikte tillbaka till mitten
+  else if (hit) { state.lockId = hit.id; state.aim = null; }                            // lås objektet
+  else { state.lockId = null; state.aim = {x, y}; }                                     // flytta siktet hit
+});
 function loop(t){
   const W = video.videoWidth, H = video.videoHeight;
   if (W && (cv.width !== W || cv.height !== H)) { cv.width = W; cv.height = H; }
@@ -298,9 +320,11 @@ function draw(W, H, t){
   for (let y = 0; y < H; y += 4*s) ctx.fillRect(0, y, W, 1*s);
 
   /* objekt */
-  const CX = W/2, CY = H/2;
-  let target = null, td = Infinity;
-  for (const tr of state.tracks) {
+  const V = view(W, H);
+  const CX = state.aim ? state.aim.x : (V.x0 + V.x1)/2, CY = state.aim ? state.aim.y : (V.y0 + V.y1)/2;
+  const vis = state.tracks.filter(x => x.hits >= SHOW_HITS);
+  let target = vis.find(x => x.id === state.lockId) || null, td = target ? -1 : Infinity;
+  for (const tr of vis) {
     for (let i = 0; i < 4; i++) tr.draw[i] += (tr.box[i] - tr.draw[i]) * .35;
     const [x,y,w,h] = tr.draw, o = OBJ[tr.cls], isVeh = !!VEH[tr.cls];
     const col = tr.plate ? AMB : colOf(tr.cls);
@@ -311,9 +335,11 @@ function draw(W, H, t){
     // mål = objektet som hårkorset pekar på (eller närmast mitten)
     const inside = CX > x && CX < x+w && CY > y && CY < y+h;
     const d = Math.hypot(x + w/2 - CX, y + h/2 - CY) * (inside ? .2 : 1) + (inside ? 0 : 400*s);
-    if (d < td) { td = d; target = tr; }
+    if (td >= 0 && d < td) { td = d; target = tr; }
   }
-  if (target) { const [x,y,w,h] = target.draw; ctx.strokeStyle = colOf(target.cls); ctx.lineWidth = 1.5*s; ctx.setLineDash([8*s,6*s]); ctx.strokeRect(x-6*s, y-6*s, w+12*s, h+12*s); ctx.setLineDash([]); }
+  const locked = target && target.id === state.lockId;
+  if (target) { const [x,y,w,h] = target.draw; ctx.strokeStyle = colOf(target.cls); ctx.lineWidth = (locked ? 3 : 1.5)*s; ctx.setLineDash(locked ? [] : [8*s,6*s]); ctx.strokeRect(x-6*s, y-6*s, w+12*s, h+12*s); ctx.setLineDash([]);
+    if (locked) txt('◆ LÅST', x + w, y - 10*s, 18*s, colOf(target.cls), 'right', 700); }
   /* hårkors */
   ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2*s; ctx.beginPath();
   [[-1,0],[1,0],[0,-1],[0,1]].forEach(([a,b]) => { ctx.moveTo(CX + a*12*s, CY + b*12*s); ctx.lineTo(CX + a*40*s, CY + b*40*s); });
@@ -321,7 +347,7 @@ function draw(W, H, t){
   if (state.ocrBusy) { const sy = (t/6) % H; ctx.fillStyle = 'rgba(255,59,48,.25)'; ctx.fillRect(0, sy, W, 2*s); }
 
   /* topp vänster */
-  const m = 34*s; let y = m + 28*s, lh = 30*s;
+  const m = V.x0 + 30*s; let y = V.y0 + 50*s, lh = 30*s;
   txt('HUD // MOBILE UNIT 1', m, y, 26*s, INK, 'left', 700); y += lh;
   txt(`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(),3).slice(0,2)}`, m, y, 20*s); y += lh;
   const g = state.gps;
@@ -336,21 +362,21 @@ function draw(W, H, t){
     txt(`SOL ${su.alt.toFixed(1)}° ${dir(su.az)}${su.left != null ? ` // DAGSLJUS KVAR ${su.left > 0 ? hms(su.left) : '0:00:00'}` : ''}`, m, y, 18*s); }
 
   /* topp höger */
-  const R = W - m; y = m + 28*s;
+  const R = V.x1 - 30*s; y = V.y0 + 50*s;
   const recOn = !!state.rec;
   txt(recOn ? `● REC ${hms((Date.now()-state.recStart)/1000)}` : 'LIVE // STANDBY', R, y, 24*s, recOn && (t/500|0)%2 ? RED : recOn ? '#fff' : INK, 'right', 700); y += lh;
-  const mov = state.tracks.filter(x => x.moving > .4).length;
-  const nVeh = state.tracks.filter(x => VEH[x.cls]).length, nPer = state.tracks.filter(x => x.cls === 'person').length;
-  txt(`OBJ ${pad(state.tracks.length,2)}  PERS ${pad(nPer,2)}  VEH ${pad(nVeh,2)}`, R, y, 18*s, INK, 'right'); y += lh;
+  const mov = vis.filter(x => x.moving > .4).length;
+  const nVeh = vis.filter(x => VEH[x.cls]).length, nPer = vis.filter(x => x.cls === 'person').length;
+  txt(`OBJ ${pad(vis.length,2)}  PERS ${pad(nPer,2)}  VEH ${pad(nVeh,2)}`, R, y, 18*s, INK, 'right'); y += lh;
   txt(`RÖRLIGA ${pad(mov,2)}`, R, y, 18*s, INK, 'right'); y += lh;
   txt(`PLÅTAR ${pad(state.reads.length,2)}  ${!state.ocrOn ? 'OCR AV' : state.ocr ? 'OCR PÅ' : state.ocrFail ? 'OCR FEL' : 'OCR LADDAR'}`, R, y, 18*s, state.ocrOn ? AMB : DIM, 'right'); y += lh;
   txt(`DET ${state.fps.toFixed(1)} HZ // ${(state.backend||'').toUpperCase()}`, R, y, 16*s, DIM, 'right');
 
   /* nederkant */
-  const portrait = H > W, pw = portrait ? W - 2*m : Math.min(W*.42, 820*s), ph = 300*s;
-  const py = H - ph - (portrait ? 150*s : 110*s);
+  const portrait = (V.y1 - V.y0) > (V.x1 - V.x0), pw = portrait ? (V.x1 - V.x0) - 60*s : Math.min((V.x1 - V.x0)*.6, 1100*s), ph = 290*s;
+  const py = V.y1 - ph - 16*s;
   const lw = portrait ? pw*.42 : pw*.75;
-  panel(m, py, lw, ph, 'MÅL', target ? `OBJ ${pad(target.id,3)}` : '', s);
+  panel(m, py, lw, ph, locked ? 'MÅL // LÅST' : 'MÅL', target ? `ID ${pad(target.id,3)}` : '', s);
   const tx = m + 14*s;
   if (target) {
     const o = OBJ[target.cls], isVeh = !!VEH[target.cls];
@@ -368,7 +394,7 @@ function draw(W, H, t){
     txt(`SPÅRAD ${((performance.now()-target.born)/1000).toFixed(1)} S`, tx, py + 270*s, 16*s, DIM);
   } else txt('INGET OBJEKT', tx, py + 130*s, 26*s, DIM);
 
-  const rx = portrait ? m + pw*.44 : m + pw*.78, rw = portrait ? pw*.56 : Math.min(W - rx - m, 900*s);
+  const rx = portrait ? m + pw*.44 : m + pw*.78, rw = portrait ? pw*.56 : Math.min(V.x1 - 30*s - rx, 900*s);
   if (rw > 200*s) {
     panel(rx, py, rw, ph, 'SENASTE AVLÄSNINGAR', `${state.reads.length}/4`, s);
     const cols = 2, cw = (rw - 14*s*(cols+1)) / cols, ch = (ph - 60*s - 14*s) / 2;
@@ -384,10 +410,10 @@ function draw(W, H, t){
     });
     if (!state.reads.length) txt('INVÄNTAR AVLÄSNING', rx + 14*s, py + ph/2 + 10*s, 18*s, DIM);
   }
-  const cnt = {}; state.tracks.forEach(x => { const n = OBJ[x.cls][0]; cnt[n] = (cnt[n]||0) + 1; });
+  const cnt = {}; vis.forEach(x => { const n = OBJ[x.cls][0]; cnt[n] = (cnt[n]||0) + 1; });
   const scene = Object.entries(cnt).sort((a,b) => b[1]-a[1]).map(([n,c]) => `${c} ${n}`).join(', ');
   txt(`I BILD: ${scene || 'INGET IDENTIFIERAT'}`, m, py - 18*s, 18*s, INK, 'left', 700);
-  txt(`DETECT // OBJ ${state.tracks.length}  MOVING ${mov}  PLATE ${state.reads.length}  F${pad(state.frame % 10000, 4)}`, m, H - (portrait ? 110*s : 70*s), 16*s, DIM);
+  txt(state.lockId ? 'TRYCK PÅ OBJEKTET IGEN FÖR ATT SLÄPPA' : 'TRYCK PÅ ETT OBJEKT FÖR ATT LÅSA // TRYCK PÅ YTA FÖR ATT SIKTA', m, py - 46*s, 14*s, DIM);
 }
 
 /* ---------- Inspelning ---------- */
