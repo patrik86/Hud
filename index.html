@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>HUD Mobile Unit</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  :root{--red:#ff3b30;--amber:#ffb400;--ink:#e9eef2;--dim:#8a949c}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:#000;color:var(--ink);font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;overflow:hidden}
+  #view{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#000}
+  video{display:none}
+  .bar{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;justify-content:center;align-items:center;
+       padding:12px 12px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.75))}
+  button,a.btn{font:700 14px/1 "JetBrains Mono",monospace;letter-spacing:.04em;color:var(--ink);background:rgba(20,22,24,.85);
+       border:1px solid #3a4046;border-radius:10px;min-height:46px;padding:0 16px;display:inline-flex;align-items:center;gap:8px;text-decoration:none}
+  button:active{transform:scale(.97)}
+  #rec.on{background:var(--red);border-color:var(--red)}
+  #rec .dot{width:12px;height:12px;border-radius:50%;background:var(--red)}
+  #rec.on .dot{background:#fff}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:22px;padding:32px;background:#07090b;text-align:center;z-index:5}
+  #start h1{font-size:26px;margin:0;letter-spacing:.06em}
+  #start p{color:var(--dim);font-size:13px;max-width:34ch;line-height:1.6;margin:0}
+  #go{background:var(--red);border-color:var(--red);font-size:16px;padding:0 28px;min-height:54px}
+  #status{color:var(--amber);font-size:13px;min-height:1.4em}
+  #saved{position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));display:none;gap:10px;justify-content:center;flex-wrap:wrap}
+  #saved.show{display:flex}
+</style>
+</head>
+<body>
+<div id="start">
+  <h1>HUD // MOBILE UNIT</h1>
+  <p>Kamera, GPS, fordonsigenkänning och nummerplåtsläsning live. Allt körs i telefonen. Avläsningar sparas bara i minnet och försvinner när du stänger sidan.</p>
+  <button id="go">STARTA</button>
+  <div id="status"></div>
+</div>
+
+<canvas id="view"></canvas>
+<video id="cam" playsinline muted autoplay></video>
+
+<div id="saved"><a class="btn" id="dl" download="hud.mp4">SPARA VIDEO</a><button id="share">DELA</button><button id="close">STÄNG</button></div>
+<div class="bar">
+  <button id="rec"><span class="dot"></span><span id="recTxt">REC</span></button>
+  <button id="ocr">PLÅT: PÅ</button>
+  <button id="clear">RENSA</button>
+</div>
+
+<!-- Bibliotek: TensorFlow.js + COCO-SSD (fordon) och Tesseract.js (OCR) -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const cv = $('view'), ctx = cv.getContext('2d'), video = $('cam');
+const VEH = {car:'BIL', truck:'LASTBIL', bus:'BUSS', motorcycle:'MC'};
+const state = {model:null, ocr:null, ocrOn:true, ocrBusy:false, tracks:[], nextId:1, reads:[], frame:0,
+  gps:null, weather:null, wxFetched:0, rec:null, chunks:[], recStart:0, lastDet:0, detBusy:false, fps:0};
+
+/* ---------- Start ---------- */
+$('go').onclick = async () => {
+  const st = $('status');
+  try {
+    st.textContent = 'Startar kamera…';
+    const stream = await navigator.mediaDevices.getUserMedia({audio:false,
+      video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}, frameRate:{ideal:30}}});
+    video.srcObject = stream; await video.play();
+    startGPS();
+    try { await navigator.wakeLock?.request('screen'); } catch(e){}
+    st.textContent = 'Laddar fordonsmodell…';
+    await tf.ready();
+    state.model = await cocoSsd.load({base:'lite_mobilenet_v2'});
+    st.textContent = 'Laddar plåtläsare…';
+    state.ocr = await Tesseract.createWorker('eng');
+    await state.ocr.setParameters({tessedit_char_whitelist:'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', tessedit_pageseg_mode:'11'});
+    $('start').style.display = 'none';
+    requestAnimationFrame(loop);
+  } catch (e) {
+    st.textContent = 'Fel: ' + (e.message || e) + ' — kontrollera att sidan öppnas via https och att kamera är tillåten.';
+  }
+};
+
+/* ---------- GPS + väder ---------- */
+function startGPS(){
+  if (!navigator.geolocation) return;
+  navigator.geolocation.watchPosition(p => {
+    state.gps = p.coords;
+    if (Date.now() - state.wxFetched > 15*60e3) { state.wxFetched = Date.now(); getWeather(p.coords.latitude, p.coords.longitude); }
+  }, () => {}, {enableHighAccuracy:true, maximumAge:1000});
+}
+const WX = c => c===0?'KLART':c<=2?'HALVKLART':c===3?'MULET':c<=48?'DIMMA':c<=57?'DUGG':c<=67?'REGN':c<=77?'SNÖ':c<=82?'SKURAR':c<=86?'SNÖBYAR':'ÅSKA';
+async function getWeather(lat, lon){
+  try {
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&current=temperature_2m,weather_code,wind_speed_10m&daily=precipitation_probability_max&timezone=auto&forecast_days=1`);
+    const j = await r.json();
+    state.weather = {t:j.current.temperature_2m, code:j.current.weather_code, wind:j.current.wind_speed_10m, pop:j.daily.precipitation_probability_max[0]};
+  } catch(e){}
+}
+
+/* ---------- Sol (NOAA-förenklad) ---------- */
+function sun(date, lat, lon){
+  const r = Math.PI/180, d = date/864e5 + 2440587.5 - 2451545;
+  const g = (357.529 + .98560028*d) % 360, q = (280.459 + .98564736*d) % 360;
+  const L = q + 1.915*Math.sin(g*r) + .02*Math.sin(2*g*r), e = 23.439 - 3.6e-7*d;
+  const ra = Math.atan2(Math.cos(e*r)*Math.sin(L*r), Math.cos(L*r))/r;
+  const dec = Math.asin(Math.sin(e*r)*Math.sin(L*r));
+  const gmst = (18.697374558 + 24.06570982441908*d) % 24;
+  let H = ((gmst*15 + lon - ra) % 360 + 540) % 360 - 180;
+  const la = lat*r, h = H*r;
+  const alt = Math.asin(Math.sin(la)*Math.sin(dec) + Math.cos(la)*Math.cos(dec)*Math.cos(h))/r;
+  const az = (Math.atan2(Math.sin(h), Math.cos(h)*Math.sin(la) - Math.tan(dec)*Math.cos(la))/r + 180) % 360;
+  const c0 = (Math.sin(-.833*r) - Math.sin(la)*Math.sin(dec)) / (Math.cos(la)*Math.cos(dec));
+  let left = null;
+  if (c0 > -1 && c0 < 1) { const H0 = Math.acos(c0)/r; left = (H0 - H)/15.041*3600; if (left < 0 || H < -H0) left = 0; }
+  return {alt, az, left};
+}
+const dir = a => ['N','NNO','NO','ONO','O','OSO','SO','SSO','S','SSV','SV','VSV','V','VNV','NV','NNV'][Math.round(a/22.5)%16];
+const pad = (n, l=2) => String(n).padStart(l, '0');
+const hms = s => `${Math.floor(s/3600)}:${pad(Math.floor(s/60)%60)}:${pad(Math.floor(s)%60)}`;
+
+/* ---------- Spårning ---------- */
+function iou(a, b){
+  const x1 = Math.max(a[0],b[0]), y1 = Math.max(a[1],b[1]), x2 = Math.min(a[0]+a[2],b[0]+b[2]), y2 = Math.min(a[1]+a[3],b[1]+b[3]);
+  const i = Math.max(0,x2-x1)*Math.max(0,y2-y1); return i / (a[2]*a[3] + b[2]*b[3] - i || 1);
+}
+async function detect(){
+  if (state.detBusy || !state.model) return;
+  state.detBusy = true;
+  try {
+    const t0 = performance.now();
+    const preds = (await state.model.detect(video, 20, .35)).filter(p => VEH[p.class]);
+    state.fps = 1000 / (performance.now() - t0);
+    const now = performance.now(), used = new Set();
+    for (const p of preds) {
+      let best = null, bi = .25;
+      for (const t of state.tracks) { if (used.has(t)) continue; const v = iou(t.box, p.bbox); if (v > bi) { bi = v; best = t; } }
+      if (best) {
+        const dx = (p.bbox[0]+p.bbox[2]/2) - (best.box[0]+best.box[2]/2);
+        best.moving = best.moving*.7 + (Math.abs(dx) > p.bbox[2]*.04 ? .3 : 0);
+        best.box = p.bbox; best.score = p.score; best.cls = p.class; best.seen = now; used.add(best);
+      } else {
+        const t = {id:state.nextId++, box:p.bbox, draw:[...p.bbox], score:p.score, cls:p.class, seen:now, born:now, moving:0, plate:null, pconf:0, tries:0};
+        state.tracks.push(t); used.add(t);
+      }
+    }
+    state.tracks = state.tracks.filter(t => now - t.seen < 1200);
+  } catch(e){}
+  state.detBusy = false;
+}
+
+/* ---------- Plåtläsning ---------- */
+const L2D = {O:'0',Q:'0',D:'0',I:'1',L:'1',Z:'2',S:'5',B:'8',G:'6',T:'7'}, D2L = {'0':'O','1':'I','2':'Z','5':'S','8':'B','6':'G','7':'T','4':'A'};
+function parsePlate(raw){
+  const s = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  for (let i = 0; i + 6 <= s.length; i++) {
+    const w = s.substr(i, 6).split('');
+    for (let k = 0; k < 3; k++) w[k] = D2L[w[k]] || w[k];
+    for (let k = 3; k < 5; k++) w[k] = L2D[w[k]] || w[k];
+    const p = w.join('');
+    if (/^[A-HJ-PR-UW-Z]{3}[0-9]{2}[A-HJ-PR-UW-Z0-9]$/.test(p)) return p.slice(0,3) + ' ' + p.slice(3);
+  }
+  return null;
+}
+function thumb(t){
+  const [x,y,w,h] = t.box, c = document.createElement('canvas');
+  c.width = 320; c.height = Math.round(320*h/w) || 180;
+  c.getContext('2d').drawImage(video, x, y, w, h, 0, 0, c.width, c.height); return c;
+}
+async function readPlate(){
+  if (!state.ocrOn || state.ocrBusy || !state.ocr) return;
+  const cand = state.tracks.filter(t => !t.plate && t.tries < 6 && t.box[2] > video.videoWidth*.12)
+                           .sort((a,b) => b.box[2]*b.box[3] - a.box[2]*a.box[3])[0];
+  if (!cand) return;
+  state.ocrBusy = true; cand.tries++; cand.reading = true;
+  try {
+    const [x,y,w,h] = cand.box, sx = x + w*.12, sy = y + h*.45, sw = w*.76, sh = h*.5;
+    const scale = Math.min(3, 900/sw), c = document.createElement('canvas');
+    c.width = sw*scale; c.height = sh*scale;
+    const g = c.getContext('2d'); g.filter = 'grayscale(1) contrast(1.8)';
+    g.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+    const {data} = await state.ocr.recognize(c);
+    const p = parsePlate(data.text);
+    if (p) {
+      cand.plate = p; cand.pconf = Math.max(.05, Math.min(.99, data.confidence/100));
+      state.reads.unshift({plate:p, conf:cand.pconf, cls:cand.cls, time:new Date(), img:thumb(cand), id:cand.id});
+      state.reads = state.reads.slice(0, 4);
+    }
+  } catch(e){}
+  cand.reading = false; state.ocrBusy = false;
+}
+
+/* ---------- Ritning ---------- */
+const RED = '#ff3b30', AMB = '#ffb400', INK = '#e9eef2', DIM = 'rgba(233,238,242,.55)';
+function txt(s, x, y, size, col=INK, align='left', weight=500){
+  ctx.font = `${weight} ${size}px "JetBrains Mono", Menlo, monospace`; ctx.textAlign = align;
+  ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillText(s, x+1, y+1); ctx.fillStyle = col; ctx.fillText(s, x, y);
+}
+function corners(x, y, w, h, l, col, lw){
+  ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath();
+  [[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]].forEach(([a,b,sx,sy]) => { ctx.moveTo(a+sx*l, b); ctx.lineTo(a, b); ctx.lineTo(a, b+sy*l); });
+  ctx.stroke();
+}
+function panel(x, y, w, h, title, right, s){
+  ctx.fillStyle = 'rgba(8,10,12,.72)'; ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = 'rgba(255,59,48,.55)'; ctx.lineWidth = 1.5*s; ctx.strokeRect(x, y, w, h);
+  txt(title, x+14*s, y+30*s, 22*s, RED, 'left', 700);
+  if (right) txt(right, x+w-14*s, y+30*s, 17*s, DIM, 'right');
+}
+
+function loop(t){
+  const W = video.videoWidth, H = video.videoHeight;
+  if (W && (cv.width !== W || cv.height !== H)) { cv.width = W; cv.height = H; }
+  if (W) {
+    if (t - state.lastDet > 120) { state.lastDet = t; detect(); }
+    if (state.frame % 20 === 0) readPlate();
+    draw(W, H, t);
+  }
+  state.frame++; requestAnimationFrame(loop);
+}
+
+function draw(W, H, t){
+  const s = Math.min(W, H) / 1080, now = new Date();
+  ctx.drawImage(video, 0, 0, W, H);
+  ctx.fillStyle = 'rgba(0,0,0,.08)';
+  for (let y = 0; y < H; y += 4*s) ctx.fillRect(0, y, W, 1*s);
+
+  /* fordon */
+  let target = null;
+  for (const tr of state.tracks) {
+    for (let i = 0; i < 4; i++) tr.draw[i] += (tr.box[i] - tr.draw[i]) * .35;
+    const [x,y,w,h] = tr.draw, col = tr.plate ? AMB : RED;
+    ctx.fillStyle = tr.plate ? 'rgba(255,180,0,.07)' : 'rgba(255,59,48,.06)'; ctx.fillRect(x, y, w, h);
+    corners(x, y, w, h, Math.min(w,h)*.18, col, 3*s);
+    const lab = `VEH ${pad(tr.id,3)} // ${VEH[tr.cls]} ${(tr.score*100|0)}%`;
+    txt(lab, x, y - 10*s, 18*s, col, 'left', 700);
+    txt(tr.plate ? `PLATE ${tr.plate}` : tr.reading ? 'LÄSER PLÅT…' : (tr.moving > .4 ? 'RÖRLIG' : 'PARKERAD'), x, y + h + 24*s, 17*s, tr.plate ? AMB : INK);
+    if (!target || w*h > target.draw[2]*target.draw[3]) target = tr;
+  }
+  if (state.ocrBusy) { const sy = (t/6) % H; ctx.fillStyle = 'rgba(255,59,48,.25)'; ctx.fillRect(0, sy, W, 2*s); }
+
+  /* topp vänster */
+  const m = 34*s; let y = m + 28*s, lh = 30*s;
+  txt('HUD // MOBILE UNIT 1', m, y, 26*s, INK, 'left', 700); y += lh;
+  txt(`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(),3).slice(0,2)}`, m, y, 20*s); y += lh;
+  const g = state.gps;
+  txt(g ? `GPS ${g.latitude.toFixed(5)}, ${g.longitude.toFixed(5)} ±${Math.round(g.accuracy)}M` : 'GPS // SÖKER…', m, y, 18*s, g ? INK : AMB); y += lh;
+  if (g) {
+    const kmh = g.speed != null && g.speed >= 0 ? Math.round(g.speed*3.6) : 0;
+    txt(`FART ${pad(kmh,3)} KM/H${g.heading != null && !isNaN(g.heading) ? ` // KURS ${Math.round(g.heading)}° ${dir(g.heading)}` : ''}`, m, y, 18*s); y += lh;
+  }
+  const w = state.weather;
+  if (w) { txt(`ENV ${w.t.toFixed(1)}°C // ${WX(w.code)} // VIND ${(w.wind/3.6).toFixed(1)} M/S // NEDERB ${w.pop}% IDAG`, m, y, 18*s); y += lh; }
+  if (g) { const su = sun(now, g.latitude, g.longitude);
+    txt(`SOL ${su.alt.toFixed(1)}° ${dir(su.az)}${su.left != null ? ` // DAGSLJUS KVAR ${su.left > 0 ? hms(su.left) : '0:00:00'}` : ''}`, m, y, 18*s); }
+
+  /* topp höger */
+  const R = W - m; y = m + 28*s;
+  const recOn = !!state.rec;
+  txt(recOn ? `● REC ${hms((Date.now()-state.recStart)/1000)}` : 'LIVE // STANDBY', R, y, 24*s, recOn && (t/500|0)%2 ? RED : recOn ? '#fff' : INK, 'right', 700); y += lh;
+  const mov = state.tracks.filter(x => x.moving > .4).length;
+  txt(`VEH ${pad(state.tracks.length,2)}  RÖRLIGA ${pad(mov,2)}`, R, y, 18*s, INK, 'right'); y += lh;
+  txt(`PLÅTAR ${pad(state.reads.length,2)}  ${state.ocrOn ? 'OCR PÅ' : 'OCR AV'}`, R, y, 18*s, state.ocrOn ? AMB : DIM, 'right'); y += lh;
+  txt(`DET ${state.fps.toFixed(1)} HZ`, R, y, 16*s, DIM, 'right');
+
+  /* nederkant */
+  const portrait = H > W, pw = portrait ? W - 2*m : Math.min(W*.42, 820*s), ph = 300*s;
+  const py = H - ph - (portrait ? 150*s : 110*s);
+  panel(m, py, portrait ? pw*.42 : pw*.75, ph, 'MÅLFORDON', target ? `VEH ${pad(target.id,3)}` : '', s);
+  const tx = m + 14*s;
+  if (target) {
+    txt(`${VEH[target.cls]} // ${target.moving > .4 ? 'RÖRLIG' : 'PARKERAD'}`, tx, py + 72*s, 20*s, INK, 'left', 700);
+    txt(target.plate ? target.plate : target.reading ? 'LÄSER…' : 'ID PÅGÅR', tx, py + 130*s, 40*s, target.plate ? AMB : DIM, 'left', 700);
+    const conf = target.plate ? target.pconf : target.score;
+    txt(`CONF ${conf.toFixed(2)}`, tx, py + 180*s, 18*s, DIM);
+    const bw = (portrait ? pw*.42 : pw*.75) - 28*s;
+    ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fillRect(tx, py + 196*s, bw, 8*s);
+    ctx.fillStyle = target.plate ? AMB : RED; ctx.fillRect(tx, py + 196*s, bw*conf, 8*s);
+    txt(`SPÅRAD ${((performance.now()-target.born)/1000).toFixed(1)} S`, tx, py + 250*s, 17*s, DIM);
+  } else txt('INGET FORDON', tx, py + 130*s, 26*s, DIM);
+
+  const rx = portrait ? m + pw*.44 : m + pw*.78, rw = portrait ? pw*.56 : Math.min(W - rx - m, 900*s);
+  if (rw > 200*s) {
+    panel(rx, py, rw, ph, 'SENASTE AVLÄSNINGAR', `${state.reads.length}/4`, s);
+    const cols = 2, cw = (rw - 14*s*(cols+1)) / cols, ch = (ph - 60*s - 14*s) / 2;
+    state.reads.forEach((r, i) => {
+      const cx = rx + 14*s + (i % cols)*(cw + 14*s), cy = py + 46*s + Math.floor(i/cols)*(ch + 4*s);
+      const ih = ch - 52*s, iw = Math.min(cw*.5, ih*1.6);
+      ctx.drawImage(r.img, cx, cy, iw, ih);
+      ctx.strokeStyle = 'rgba(255,255,255,.3)'; ctx.lineWidth = 1*s; ctx.strokeRect(cx, cy, iw, ih);
+      txt(r.plate, cx + iw + 10*s, cy + 30*s, 24*s, AMB, 'left', 700);
+      txt(VEH[r.cls], cx + iw + 10*s, cy + 58*s, 15*s, INK);
+      txt(`${pad(r.time.getHours())}:${pad(r.time.getMinutes())}:${pad(r.time.getSeconds())}`, cx + iw + 10*s, cy + 82*s, 15*s, DIM);
+      txt(`CONF ${r.conf.toFixed(2)}`, cx, cy + ch - 22*s, 15*s, DIM);
+    });
+    if (!state.reads.length) txt('INVÄNTAR AVLÄSNING', rx + 14*s, py + ph/2 + 10*s, 18*s, DIM);
+  }
+  txt(`DETECT // VEH ${state.tracks.length}  MOVING ${mov}  PLATE ${state.reads.length}  F${pad(state.frame % 10000, 4)}`, m, H - (portrait ? 110*s : 70*s), 16*s, DIM);
+}
+
+/* ---------- Inspelning ---------- */
+$('rec').onclick = () => {
+  if (state.rec) { state.rec.stop(); return; }
+  if (!window.MediaRecorder) { $('recTxt').textContent = 'STÖDS EJ'; return; }
+  const types = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
+  const type = types.find(x => MediaRecorder.isTypeSupported(x)) || '';
+  const rec = new MediaRecorder(cv.captureStream(30), type ? {mimeType:type, videoBitsPerSecond:8e6} : {});
+  state.chunks = [];
+  rec.ondataavailable = e => e.data.size && state.chunks.push(e.data);
+  rec.onstop = () => {
+    const blob = new Blob(state.chunks, {type: rec.mimeType || 'video/mp4'}), ext = (rec.mimeType || '').includes('webm') ? 'webm' : 'mp4';
+    const name = `hud-${new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')}.${ext}`;
+    state.lastFile = new File([blob], name, {type: blob.type});
+    $('dl').href = URL.createObjectURL(blob); $('dl').download = name;
+    $('saved').classList.add('show');
+    state.rec = null; $('rec').classList.remove('on'); $('recTxt').textContent = 'REC';
+  };
+  rec.start(1000); state.rec = rec; state.recStart = Date.now();
+  $('rec').classList.add('on'); $('recTxt').textContent = 'STOPP';
+};
+$('share').onclick = async () => {
+  try { await navigator.share({files:[state.lastFile]}); } catch(e){ window.open($('dl').href, '_blank'); }
+};
+$('close').onclick = () => $('saved').classList.remove('show');
+$('ocr').onclick = () => { state.ocrOn = !state.ocrOn; $('ocr').textContent = state.ocrOn ? 'PLÅT: PÅ' : 'PLÅT: AV'; };
+$('clear').onclick = () => { state.reads = []; state.tracks.forEach(t => { t.plate = null; t.tries = 0; }); };
+}
+</script>
+</body>
+</html>
