@@ -35,7 +35,7 @@
 </head>
 <body>
 <div id="start">
-  <h1>HUD // MOBILE UNIT</h1>
+  <h1>HUD // MOBILE UNIT</h1><div style="color:#8a949c;font-size:12px">VERSION 4</div>
   <p>Kamera, GPS, objektigenkänning (80 sorters saker) och nummerplåtsläsning live. Rikta hårkorset mot något så förklarar den vad det är. Allt körs i telefonen. Avläsningar sparas bara i minnet och försvinner när du stänger sidan.</p>
   <button id="go">STARTA</button>
   <div id="status"></div>
@@ -348,7 +348,7 @@ function draw(W, H, t){
 
   /* topp vänster */
   const m = V.x0 + 30*s; let y = V.y0 + 50*s, lh = 30*s;
-  txt('HUD // MOBILE UNIT 1', m, y, 26*s, INK, 'left', 700); y += lh;
+  txt('HUD // MOBILE UNIT 1 // V4', m, y, 26*s, INK, 'left', 700); y += lh;
   txt(`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(),3).slice(0,2)}`, m, y, 20*s); y += lh;
   const g = state.gps;
   txt(g ? `GPS ${g.latitude.toFixed(5)}, ${g.longitude.toFixed(5)} ±${Math.round(g.accuracy)}M` : 'GPS // SÖKER…', m, y, 18*s, g ? INK : AMB); y += lh;
