@@ -31,11 +31,20 @@
   #status{color:var(--amber);font-size:13px;min-height:1.4em}
   #saved{position:fixed;left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));display:none;gap:10px;justify-content:center;flex-wrap:wrap}
   #saved.show{display:flex}
+  #ai.busy{background:#1d4ed8;border-color:#1d4ed8}
+  #keybox{position:fixed;inset:0;z-index:8;display:none;align-items:center;justify-content:center;padding:20px;background:rgba(0,0,0,.7)}
+  #keybox.show{display:flex}
+  #keybox .card{background:#0d1014;border:1px solid #ff3b30;border-radius:12px;padding:20px;max-width:420px;width:100%;display:grid;gap:12px}
+  #keybox h2{margin:0;font-size:16px;color:#ff3b30;letter-spacing:.05em}
+  #keybox p{margin:0;font-size:12px;line-height:1.6;color:#8a949c}
+  #keybox input,#keybox select{font:16px "JetBrains Mono",monospace;background:#000;color:#e9eef2;border:1px solid #3a4046;border-radius:8px;padding:10px;width:100%}
+  #keybox .row{display:flex;gap:8px;justify-content:flex-end}
+  #aimsg{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 12px);transform:translateX(-50%);z-index:6;font-size:12px;background:rgba(0,0,0,.8);border:1px solid #3a4046;border-radius:8px;padding:8px 12px;display:none;max-width:90vw}
 </style>
 </head>
 <body>
 <div id="start">
-  <h1>HUD // MOBILE UNIT</h1><div style="color:#8a949c;font-size:12px">VERSION 4</div>
+  <h1>HUD // MOBILE UNIT</h1><div style="color:#8a949c;font-size:12px">VERSION 6</div>
   <p>Kamera, GPS, objektigenkänning (80 sorters saker) och nummerplåtsläsning live. Rikta hårkorset mot något så förklarar den vad det är. Allt körs i telefonen. Avläsningar sparas bara i minnet och försvinner när du stänger sidan.</p>
   <button id="go">STARTA</button>
   <div id="status"></div>
@@ -47,9 +56,23 @@
 <div id="saved"><a class="btn" id="dl" download="hud.mp4">SPARA VIDEO</a><button id="share">DELA</button><button id="close">STÄNG</button></div>
 <div class="bar">
   <button id="rec"><span class="dot"></span><span id="recTxt">REC</span></button>
+  <button id="ai" style="display:none">AI-SCAN</button>
   <button id="ocr">PLÅT: PÅ</button>
   <button id="clear">RENSA</button>
+  <button id="cfg" style="display:none">⚙</button>
 </div>
+<div id="aimsg"></div>
+<div id="keybox"><div class="card">
+  <h2>AI-ANALYS // INSTÄLLNINGAR</h2>
+  <p>AI-SCAN skickar en stillbild till Claude, som beskriver märke, modell och detaljer på det som syns. Kräver en egen API-nyckel från console.anthropic.com (förbetalt saldo). Nyckeln sparas bara i den här telefonens webbläsare, aldrig i koden på GitHub. Varje scan kostar en liten slant, och du ser exakt förbrukning i konsolen.</p>
+  <input id="key" type="password" placeholder="sk-ant-…" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <select id="model">
+    <option value="claude-sonnet-5-5">Sonnet – bäst igenkänning</option>
+    <option value="claude-haiku-5-5">Haiku – snabbare och billigare</option>
+  </select>
+  <label style="font-size:13px;display:flex;gap:8px;align-items:center"><input id="auto" type="checkbox" style="width:auto"> Auto-scan var 10:e sekund (kostar mer)</label>
+  <div class="row"><button id="keyDel">TA BORT NYCKEL</button><button id="keySave" style="background:#ff3b30;border-color:#ff3b30">SPARA</button></div>
+</div></div>
 
 <!-- Bibliotek: TensorFlow.js + COCO-SSD (fordon) och Tesseract.js (OCR) -->
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
@@ -105,6 +128,8 @@ const THR = {train:.8, airplane:.8, boat:.75, elephant:.85, bear:.85, zebra:.85,
   tie:.7, toilet:.7, bed:.7, 'parking meter':.7, 'fire hydrant':.6, 'stop sign':.6, person:.5};
 const thr = c => THR[c] || .55;
 const SHOW_HITS = 3;
+const LEN = {car:4.5, truck:10, bus:12, motorcycle:2.2};   // antagen fordonslängd i meter
+const kmhOf = t => (t.kmh != null && performance.now() - t.kmhAt < 1500 && t.kmh >= 5 && t.kmh < 250) ? Math.round(t.kmh) : null;
 const colOf = c => CAT_COL[(OBJ[c]||[])[1]] || '#7dd3fc';
 const state = {model:null, ocr:null, ocrOn:true, ocrBusy:false, tracks:[], nextId:1, reads:[], frame:0,
   gps:null, weather:null, wxFetched:0, rec:null, chunks:[], recStart:0, lastDet:0, detBusy:false, fps:0};
@@ -206,6 +231,19 @@ async function detect(){
       if (best) {
         const dx = (p.bbox[0]+p.bbox[2]/2) - (best.box[0]+best.box[2]/2);
         best.moving = best.moving*.7 + (Math.abs(dx) > p.bbox[2]*.04 ? .3 : 0);
+        if (VEH[p.class]) {
+          (best.hist ||= []).push({t:now, cx:p.bbox[0] + p.bbox[2]/2, w:p.bbox[2], h:p.bbox[3]});
+          while (best.hist.length && now - best.hist[0].t > 900) best.hist.shift();
+          const a = best.hist[0], b = best.hist[best.hist.length-1], dt = (b.t - a.t)/1000;
+          const side = b.w / b.h > (p.class === 'motorcycle' ? 1.1 : 1.6);              // fordonet syns från sidan
+          const edge = p.bbox[0] < 4 || p.bbox[0] + p.bbox[2] > video.videoWidth - 4;   // delvis utanför bild = fel längd
+          if (dt > .35 && side && !edge && best.hist.length >= 3) {
+            const pxPerM = ((a.w + b.w)/2) / (LEN[p.class] || 4.5);
+            const kmh = Math.abs(b.cx - a.cx) / dt / pxPerM * 3.6;
+            best.kmh = best.kmh == null ? kmh : best.kmh*.6 + kmh*.4;
+            best.kmhAt = now;
+          }
+        }
         best.box = p.bbox; best.score = p.score; best.cls = p.class; best.seen = now; best.hits++; used.add(best);
       } else if (p.score >= thr(p.class)) {
         const t = {hits:1, id:state.nextId++, box:p.bbox, draw:[...p.bbox], score:p.score, cls:p.class, seen:now, born:now, moving:0, plate:null, pconf:0, tries:0};
@@ -237,7 +275,7 @@ function thumb(t){
 }
 async function readPlate(){
   if (!state.ocrOn || state.ocrBusy || !state.ocr) return;
-  const cand = state.tracks.filter(t => t.hits >= SHOW_HITS && VEH[t.cls] && !t.plate && t.tries < 6 && t.box[2] > video.videoWidth*.12)
+  const cand = state.tracks.filter(t => t.hits >= SHOW_HITS && VEH[t.cls] && !t.plate && t.tries < 6 && t.score >= .6 && t.box[2] > video.videoWidth*.12)
                            .sort((a,b) => b.box[2]*b.box[3] - a.box[2]*a.box[3])[0];
   if (!cand) return;
   state.ocrBusy = true; cand.tries++; cand.reading = true;
@@ -249,13 +287,91 @@ async function readPlate(){
     g.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
     const {data} = await state.ocr.recognize(c);
     const p = parsePlate(data.text);
-    if (p) {
+    if (p && data.confidence >= 60) {
       cand.plate = p; cand.pconf = Math.max(.05, Math.min(.99, data.confidence/100));
       state.reads.unshift({plate:p, conf:cand.pconf, cls:cand.cls, time:new Date(), img:thumb(cand), id:cand.id});
       state.reads = state.reads.slice(0, 4);
     }
   } catch(e){}
   cand.reading = false; state.ocrBusy = false;
+}
+
+/* ---------- AI-analys (Claude) ---------- */
+const store = { get:k => { try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } },
+                set:(k,v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch(e){} } };
+state.ai = {key:store.get('hud_key'), model:store.get('hud_model') || 'claude-sonnet-5-5', auto:store.get('hud_auto') === '1', busy:false, res:null, at:0, last:0};
+const AI_PROMPT = `Du är synsystemet i en HUD som liknar ett militärt/polisiärt övervakningsgränssnitt. Analysera bilden och identifiera de viktigaste sakerna (högst 8): fordon (märke, modell, ungefärlig årsmodell/generation, färg, kaross, parkerad/rörlig), skyltar, byggnader, träd och växter (typ, säsong), produkter (märke, sort, storlek), elektronik, instrument och mätarvärden, text som syns, djur, väder och himmel.
+Personer: beskriv bara som PERSON med klädfärg/aktivitet. Försök aldrig avgöra vem någon är, ålder, etnicitet eller liknande.
+Svara ENDAST med JSON, utan förklaring eller kodblock, enligt:
+{"scene":"kort sammanfattning på svenska","objects":[{"cat":"FORDON|PERSON|NATUR|PRODUKT|BYGGNAD|SKYLT|ELEKTRONIK|DJUR|ÖVRIGT","title":"KORT RUBRIK, t.ex. NISSAN ROGUE SPORT","rows":[["ÅR","2017–22"],["FÄRG","GRÅ"]],"conf":"HÖG|MEDEL|LÅG","box":[x1,y1,x2,y2]}]}
+box = objektets ram i bildkoordinater normaliserade 0–1000 (x åt höger, y nedåt). Max 4 rader per objekt, korta värden, VERSALER, svenska. Är du osäker på modell: skriv din bästa gissning och sätt conf till LÅG.`;
+const AI_COL = {FORDON:'#ff3b30', PERSON:'#ffb400', NATUR:'#34d399', PRODUKT:'#f472b6', BYGGNAD:'#a78bfa', SKYLT:'#60a5fa', ELEKTRONIK:'#7dd3fc', DJUR:'#34d399', ÖVRIGT:'#e9eef2'};
+function aiMsg(t, ms=3500){ const m = $('aimsg'); m.textContent = t; m.style.display = t ? 'block' : 'none'; clearTimeout(aiMsg.t); if (t && ms) aiMsg.t = setTimeout(() => m.style.display = 'none', ms); }
+async function aiScan(){
+  const A = state.ai;
+  if (!A.key) { openCfg(); return; }
+  if (A.busy || !video.videoWidth) return;
+  A.busy = true; A.last = Date.now(); $('ai').classList.add('busy'); $('ai').textContent = 'ANALYSERAR…';
+  try {
+    const W = video.videoWidth, H = video.videoHeight, sc = Math.min(1, 1280 / Math.max(W, H));
+    const c = document.createElement('canvas'); c.width = Math.round(W*sc); c.height = Math.round(H*sc);
+    c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+    const b64 = c.toDataURL('image/jpeg', .82).split(',')[1];
+    const r = await fetch('https://api.anthropic.com/v1/messages', {method:'POST', headers:{
+        'content-type':'application/json', 'x-api-key':A.key, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true'},
+      body: JSON.stringify({model:A.model, max_tokens:1500, messages:[{role:'user', content:[
+        {type:'image', source:{type:'base64', media_type:'image/jpeg', data:b64}}, {type:'text', text:AI_PROMPT}]}]})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j?.error?.message || ('HTTP ' + r.status));
+    const raw = (j.content || []).map(x => x.text || '').join('');
+    const json = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+    A.res = {scene:String(json.scene || ''), W, H, objects:(json.objects || []).slice(0, 8).filter(o => Array.isArray(o.box) && o.box.length === 4)};
+    A.at = Date.now();
+    aiMsg('AI: ' + A.res.scene, 5000);
+  } catch (e) {
+    aiMsg('AI-fel: ' + (e.message || e), 6000);
+  }
+  A.busy = false; $('ai').classList.remove('busy'); $('ai').textContent = 'AI-SCAN';
+}
+function openCfg(){ $('key').value = state.ai.key; $('model').value = state.ai.model; $('auto').checked = state.ai.auto; $('keybox').classList.add('show'); }
+$('cfg').onclick = openCfg;
+$('ai').onclick = aiScan;
+$('keySave').onclick = () => { const A = state.ai; A.key = $('key').value.trim(); A.model = $('model').value; A.auto = $('auto').checked;
+  store.set('hud_key', A.key); store.set('hud_model', A.model); store.set('hud_auto', A.auto ? '1' : ''); $('keybox').classList.remove('show'); if (A.key) aiMsg('Nyckel sparad. Tryck AI-SCAN.'); };
+$('keyDel').onclick = () => { state.ai.key = ''; store.set('hud_key', ''); $('key').value = ''; aiMsg('Nyckel borttagen.'); };
+$('keybox').onclick = e => { if (e.target.id === 'keybox') $('keybox').classList.remove('show'); };
+
+function drawAI(s, now){
+  const A = state.ai; if (!A.res) return;
+  const age = (now - A.at) / 1000; if (age > 25) { A.res = null; return; }
+  ctx.globalAlpha = age > 20 ? Math.max(0, (25 - age) / 5) : 1;
+  const W = cv.width, H = cv.height;
+  for (const o of A.res.objects) {
+    const x = o.box[0]/1000*W, y = o.box[1]/1000*H, w = (o.box[2]-o.box[0])/1000*W, h = (o.box[3]-o.box[1])/1000*H;
+    if (w <= 0 || h <= 0) continue;
+    const col = AI_COL[o.cat] || '#e9eef2';
+    corners(x, y, w, h, Math.min(w,h)*.15, col, 2.5*s);
+    ctx.beginPath(); ctx.arc(x + w/2, y + h/2, 10*s, 0, 7); ctx.strokeStyle = col; ctx.lineWidth = 2*s; ctx.stroke();
+    // etikett
+    const rows = (o.rows || []).slice(0, 4).map(r => [String(r[0]||'').toUpperCase(), String(r[1]||'').toUpperCase()]);
+    const title = `${String(o.cat||'').toUpperCase()} // ${String(o.title||'').toUpperCase()}`;
+    const fs = 16*s, lh = 22*s;
+    ctx.font = `700 ${fs}px "JetBrains Mono", monospace`;
+    let bw = ctx.measureText(title).width;
+    ctx.font = `500 ${fs*.9}px "JetBrains Mono", monospace`;
+    rows.forEach(r => bw = Math.max(bw, ctx.measureText(r[0].padEnd(8) + r[1]).width));
+    bw += 24*s; const bh = 16*s + lh*(rows.length + 1) + (o.conf ? lh : 0);
+    let bx = Math.min(Math.max(x, 8*s), W - bw - 8*s), by = y - bh - 12*s; if (by < 8*s) by = Math.min(y + h + 12*s, H - bh - 8*s);
+    ctx.fillStyle = 'rgba(8,10,12,.82)'; ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = col; ctx.lineWidth = 1.5*s; ctx.strokeRect(bx, by, bw, bh);
+    ctx.fillStyle = col; ctx.fillRect(bx, by, 28*s, 3*s);
+    ctx.beginPath(); ctx.moveTo(bx + bw/2, by + (by < y ? bh : 0)); ctx.lineTo(x + w/2, y + h/2); ctx.strokeStyle = col; ctx.lineWidth = 1*s; ctx.stroke();
+    let ty = by + 8*s + lh*.8;
+    txt(title, bx + 12*s, ty, fs, col, 'left', 700);
+    rows.forEach(r => { ty += lh; txt(r[0].padEnd(8) + r[1], bx + 12*s, ty, fs*.9, INK); });
+    if (o.conf) { ty += lh; txt('ID      ' + String(o.conf).toUpperCase(), bx + 12*s, ty, fs*.9, DIM); }
+  }
+  ctx.globalAlpha = 1;
 }
 
 /* ---------- Ritning ---------- */
@@ -308,6 +424,7 @@ function loop(t){
   if (W) {
     if (t - state.lastDet > 120) { state.lastDet = t; detect(); }
     if (state.frame % 20 === 0) readPlate();
+    if (state.ai.auto && state.ai.key && Date.now() - state.ai.last > 10000) aiScan();
     draw(W, H, t);
   }
   state.frame++; requestAnimationFrame(loop);
@@ -331,6 +448,14 @@ function draw(W, H, t){
     corners(x, y, w, h, Math.min(w,h)*.18, col, 3*s);
     txt(`${pad(tr.id,3)} // ${o[0]} ${(tr.score*100|0)}%`, x, y - 10*s, 18*s, col, 'left', 700);
     const sub = isVeh ? (tr.plate ? `PLATE ${tr.plate}` : tr.reading ? 'LÄSER PLÅT…' : (tr.moving > .4 ? 'RÖRLIG' : 'STILLA')) : o[1] + (tr.moving > .4 ? ' // RÖRLIG' : '');
+    const v = isVeh ? kmhOf(tr) : null;
+    if (v != null) {
+      const label = `~${v} KM/H`; ctx.font = `700 ${30*s}px "JetBrains Mono", monospace`;
+      const lw2 = ctx.measureText(label).width + 20*s, lx = x + w/2 - lw2/2, ly = y + h/2 - 24*s;
+      ctx.fillStyle = 'rgba(0,0,0,.7)'; ctx.fillRect(lx, ly, lw2, 44*s);
+      ctx.strokeStyle = AMB; ctx.lineWidth = 2*s; ctx.strokeRect(lx, ly, lw2, 44*s);
+      txt(label, x + w/2, ly + 32*s, 30*s, AMB, 'center', 700);
+    }
     txt(sub, x, y + h + 24*s, 17*s, tr.plate ? AMB : INK);
     // mål = objektet som hårkorset pekar på (eller närmast mitten)
     const inside = CX > x && CX < x+w && CY > y && CY < y+h;
@@ -346,15 +471,16 @@ function draw(W, H, t){
   ctx.stroke(); ctx.beginPath(); ctx.arc(CX, CY, 3*s, 0, 7); ctx.fillStyle = RED; ctx.fill();
   if (state.ocrBusy) { const sy = (t/6) % H; ctx.fillStyle = 'rgba(255,59,48,.25)'; ctx.fillRect(0, sy, W, 2*s); }
 
+  drawAI(s, Date.now());
   /* topp vänster */
   const m = V.x0 + 30*s; let y = V.y0 + 50*s, lh = 30*s;
-  txt('HUD // MOBILE UNIT 1 // V4', m, y, 26*s, INK, 'left', 700); y += lh;
+  txt('HUD // MOBILE UNIT 1 // V6', m, y, 26*s, INK, 'left', 700); y += lh;
   txt(`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(),3).slice(0,2)}`, m, y, 20*s); y += lh;
   const g = state.gps;
   txt(g ? `GPS ${g.latitude.toFixed(5)}, ${g.longitude.toFixed(5)} ±${Math.round(g.accuracy)}M` : 'GPS // SÖKER…', m, y, 18*s, g ? INK : AMB); y += lh;
   if (g) {
     const kmh = g.speed != null && g.speed >= 0 ? Math.round(g.speed*3.6) : 0;
-    txt(`FART ${pad(kmh,3)} KM/H${g.heading != null && !isNaN(g.heading) ? ` // KURS ${Math.round(g.heading)}° ${dir(g.heading)}` : ''}`, m, y, 18*s); y += lh;
+    txt(`EGEN FART (GPS) ${pad(kmh,3)} KM/H${g.heading != null && !isNaN(g.heading) ? ` // KURS ${Math.round(g.heading)}° ${dir(g.heading)}` : ''}`, m, y, 18*s); y += lh;
   }
   const w = state.weather;
   if (w) { txt(`ENV ${w.t.toFixed(1)}°C // ${WX(w.code)} // VIND ${(w.wind/3.6).toFixed(1)} M/S // NEDERB ${w.pop}% IDAG`, m, y, 18*s); y += lh; }
@@ -370,7 +496,8 @@ function draw(W, H, t){
   txt(`OBJ ${pad(vis.length,2)}  PERS ${pad(nPer,2)}  VEH ${pad(nVeh,2)}`, R, y, 18*s, INK, 'right'); y += lh;
   txt(`RÖRLIGA ${pad(mov,2)}`, R, y, 18*s, INK, 'right'); y += lh;
   txt(`PLÅTAR ${pad(state.reads.length,2)}  ${!state.ocrOn ? 'OCR AV' : state.ocr ? 'OCR PÅ' : state.ocrFail ? 'OCR FEL' : 'OCR LADDAR'}`, R, y, 18*s, state.ocrOn ? AMB : DIM, 'right'); y += lh;
-  txt(`DET ${state.fps.toFixed(1)} HZ // ${(state.backend||'').toUpperCase()}`, R, y, 16*s, DIM, 'right');
+  txt(`DET ${state.fps.toFixed(1)} HZ // ${(state.backend||'').toUpperCase()}`, R, y, 16*s, DIM, 'right'); y += lh;
+  txt(state.ai.busy ? 'AI // ANALYSERAR…' : state.ai.res ? `AI // ${state.ai.res.objects.length} IDENTIFIERADE` : state.ai.key ? `AI // REDO${state.ai.auto ? ' (AUTO)' : ''}` : '', R, y, 16*s, state.ai.busy ? '#60a5fa' : state.ai.res ? AMB : DIM, 'right');
 
   /* nederkant */
   const portrait = (V.y1 - V.y0) > (V.x1 - V.x0), pw = portrait ? (V.x1 - V.x0) - 60*s : Math.min((V.x1 - V.x0)*.6, 1100*s), ph = 290*s;
@@ -380,7 +507,8 @@ function draw(W, H, t){
   const tx = m + 14*s;
   if (target) {
     const o = OBJ[target.cls], isVeh = !!VEH[target.cls];
-    txt(`${o[1]} // ${target.moving > .4 ? 'RÖRLIG' : 'STILLA'}`, tx, py + 72*s, 18*s, colOf(target.cls), 'left', 700);
+    const tv = isVeh ? kmhOf(target) : null;
+    txt(`${o[1]} // ${target.moving > .4 ? 'RÖRLIG' : 'STILLA'}${tv != null ? ` // ~${tv} KM/H` : ''}`, tx, py + 72*s, 18*s, tv != null ? AMB : colOf(target.cls), 'left', 700);
     const big = isVeh && target.plate ? target.plate : o[0];
     let fs = 40*s; ctx.font = `700 ${fs}px "JetBrains Mono", monospace`;
     while (ctx.measureText(big).width > lw - 28*s && fs > 18*s) { fs -= 2*s; ctx.font = `700 ${fs}px "JetBrains Mono", monospace`; }
