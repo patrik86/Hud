@@ -35,7 +35,7 @@
 <body>
 <div id="start">
   <h1>HUD // MOBILE UNIT</h1>
-  <p>Kamera, GPS, fordonsigenkänning och nummerplåtsläsning live. Allt körs i telefonen. Avläsningar sparas bara i minnet och försvinner när du stänger sidan.</p>
+  <p>Kamera, GPS, objektigenkänning (80 sorters saker) och nummerplåtsläsning live. Rikta hårkorset mot något så förklarar den vad det är. Allt körs i telefonen. Avläsningar sparas bara i minnet och försvinner när du stänger sidan.</p>
   <button id="go">STARTA</button>
   <div id="status"></div>
 </div>
@@ -59,6 +59,47 @@
 const $ = id => document.getElementById(id);
 const cv = $('view'), ctx = cv.getContext('2d'), video = $('cam');
 const VEH = {car:'BIL', truck:'LASTBIL', bus:'BUSS', motorcycle:'MC'};
+// namn, kategori, kort förklaring
+const OBJ = {
+ person:['PERSON','MÄNNISKA','Människa i bild. Identifieras inte.'],
+ bicycle:['CYKEL','FORDON','Tvåhjuligt fordon som drivs med pedaler.'],
+ car:['BIL','FORDON','Personbil. Plåtläsning aktiv.'],
+ motorcycle:['MOTORCYKEL','FORDON','Motordrivet tvåhjuligt fordon.'],
+ airplane:['FLYGPLAN','FORDON','Luftfartyg med fasta vingar.'],
+ bus:['BUSS','FORDON','Stort fordon för persontransport.'],
+ train:['TÅG','FORDON','Spårbundet fordon.'],
+ truck:['LASTBIL','FORDON','Tungt fordon för godstransport.'],
+ boat:['BÅT','FORDON','Fartyg för färd på vatten.'],
+ 'traffic light':['TRAFIKLJUS','TRAFIK','Signal som reglerar trafiken.'],
+ 'fire hydrant':['BRANDPOST','RÄDDNING','Vattenuttag för räddningstjänsten.'],
+ 'stop sign':['STOPPSKYLT','TRAFIK','Påbjuden stopplikt.'],
+ 'parking meter':['P-AUTOMAT','TRAFIK','Betalning för parkering.'],
+ bench:['BÄNK','MÖBEL','Sittplats utomhus.'],
+ bird:['FÅGEL','DJUR','Fågel.'], cat:['KATT','DJUR','Tamkatt.'], dog:['HUND','DJUR','Hund.'],
+ horse:['HÄST','DJUR','Häst.'], sheep:['FÅR','DJUR','Får.'], cow:['KO','DJUR','Nötkreatur.'],
+ elephant:['ELEFANT','DJUR','Elefant.'], bear:['BJÖRN','DJUR','Björn.'], zebra:['ZEBRA','DJUR','Zebra.'], giraffe:['GIRAFF','DJUR','Giraff.'],
+ backpack:['RYGGSÄCK','BAGAGE','Väska som bärs på ryggen.'], umbrella:['PARAPLY','FÖREMÅL','Regnskydd.'],
+ handbag:['HANDVÄSKA','BAGAGE','Mindre väska.'], tie:['SLIPS','KLÄDER','Klädaccessoar.'], suitcase:['RESVÄSKA','BAGAGE','Väska för resor.'],
+ frisbee:['FRISBEE','SPORT','Kastdisk.'], skis:['SKIDOR','SPORT','Utrustning för skidåkning.'], snowboard:['SNOWBOARD','SPORT','Bräda för snö.'],
+ 'sports ball':['BOLL','SPORT','Boll.'], kite:['DRAKE','SPORT','Flygdrake.'], 'baseball bat':['BASEBOLLTRÄ','SPORT','Slagträ.'],
+ 'baseball glove':['BASEBOLLHANDSKE','SPORT','Fånghandske.'], skateboard:['SKATEBOARD','SPORT','Bräda med hjul.'],
+ surfboard:['SURFBRÄDA','SPORT','Bräda för vågsurfing.'], 'tennis racket':['TENNISRACKET','SPORT','Racket.'],
+ bottle:['FLASKA','KÄRL','Behållare för vätska.'], 'wine glass':['VINGLAS','KÄRL','Glas på fot.'], cup:['KOPP','KÄRL','Dryckeskärl.'],
+ fork:['GAFFEL','BESTICK','Bestick.'], knife:['KNIV','BESTICK','Skärande föremål.'], spoon:['SKED','BESTICK','Bestick.'], bowl:['SKÅL','KÄRL','Skål.'],
+ banana:['BANAN','MAT','Frukt.'], apple:['ÄPPLE','MAT','Frukt.'], sandwich:['SMÖRGÅS','MAT','Mat.'], orange:['APELSIN','MAT','Citrusfrukt.'],
+ broccoli:['BROCCOLI','MAT','Grönsak.'], carrot:['MOROT','MAT','Rotfrukt.'], 'hot dog':['KORV','MAT','Varmkorv.'], pizza:['PIZZA','MAT','Mat.'],
+ donut:['MUNK','MAT','Bakverk.'], cake:['TÅRTA','MAT','Bakverk.'],
+ chair:['STOL','MÖBEL','Sittmöbel.'], couch:['SOFFA','MÖBEL','Sittmöbel för flera.'], 'potted plant':['KRUKVÄXT','VÄXT','Växt i kruka.'],
+ bed:['SÄNG','MÖBEL','Sovplats.'], 'dining table':['BORD','MÖBEL','Bord.'], toilet:['TOALETT','INREDNING','WC-stol.'],
+ tv:['TV','ELEKTRONIK','Bildskärm/TV.'], laptop:['LAPTOP','ELEKTRONIK','Bärbar dator.'], mouse:['DATORMUS','ELEKTRONIK','Pekdon.'],
+ remote:['FJÄRRKONTROLL','ELEKTRONIK','Fjärrkontroll.'], keyboard:['TANGENTBORD','ELEKTRONIK','Tangentbord.'], 'cell phone':['MOBIL','ELEKTRONIK','Mobiltelefon.'],
+ microwave:['MIKROVÅGSUGN','VITVARA','Elapparat – brandrisk vid fel användning.'], oven:['UGN','VITVARA','Spis/ugn – vanlig brandorsak.'],
+ toaster:['BRÖDROST','VITVARA','Elapparat – brandrisk om obevakad.'], sink:['DISKHO','INREDNING','Vask.'], refrigerator:['KYLSKÅP','VITVARA','Kylskåp.'],
+ book:['BOK','FÖREMÅL','Bok.'], clock:['KLOCKA','FÖREMÅL','Ur.'], vase:['VAS','FÖREMÅL','Vas.'], scissors:['SAX','FÖREMÅL','Sax.'],
+ 'teddy bear':['GOSEDJUR','FÖREMÅL','Gosedjur.'], 'hair drier':['HÅRTORK','ELEKTRONIK','Elapparat.'], toothbrush:['TANDBORSTE','FÖREMÅL','Tandborste.']
+};
+const CAT_COL = {FORDON:'#ff3b30', MÄNNISKA:'#ffb400', DJUR:'#34d399', TRAFIK:'#60a5fa', RÄDDNING:'#ff3b30'};
+const colOf = c => CAT_COL[(OBJ[c]||[])[1]] || '#7dd3fc';
 const state = {model:null, ocr:null, ocrOn:true, ocrBusy:false, tracks:[], nextId:1, reads:[], frame:0,
   gps:null, weather:null, wxFetched:0, rec:null, chunks:[], recStart:0, lastDet:0, detBusy:false, fps:0};
 
@@ -150,12 +191,12 @@ async function detect(){
   state.detBusy = true;
   try {
     const t0 = performance.now();
-    const preds = (await state.model.detect(video, 20, .35)).filter(p => VEH[p.class]);
+    const preds = (await state.model.detect(video, 30, .4)).filter(p => OBJ[p.class]);
     state.fps = 1000 / (performance.now() - t0);
     const now = performance.now(), used = new Set();
     for (const p of preds) {
       let best = null, bi = .25;
-      for (const t of state.tracks) { if (used.has(t)) continue; const v = iou(t.box, p.bbox); if (v > bi) { bi = v; best = t; } }
+      for (const t of state.tracks) { if (used.has(t) || t.cls !== p.class) continue; const v = iou(t.box, p.bbox); if (v > bi) { bi = v; best = t; } }
       if (best) {
         const dx = (p.bbox[0]+p.bbox[2]/2) - (best.box[0]+best.box[2]/2);
         best.moving = best.moving*.7 + (Math.abs(dx) > p.bbox[2]*.04 ? .3 : 0);
@@ -190,7 +231,7 @@ function thumb(t){
 }
 async function readPlate(){
   if (!state.ocrOn || state.ocrBusy || !state.ocr) return;
-  const cand = state.tracks.filter(t => !t.plate && t.tries < 6 && t.box[2] > video.videoWidth*.12)
+  const cand = state.tracks.filter(t => VEH[t.cls] && !t.plate && t.tries < 6 && t.box[2] > video.videoWidth*.12)
                            .sort((a,b) => b.box[2]*b.box[3] - a.box[2]*a.box[3])[0];
   if (!cand) return;
   state.ocrBusy = true; cand.tries++; cand.reading = true;
@@ -222,6 +263,16 @@ function corners(x, y, w, h, l, col, lw){
   [[x,y,1,1],[x+w,y,-1,1],[x,y+h,1,-1],[x+w,y+h,-1,-1]].forEach(([a,b,sx,sy]) => { ctx.moveTo(a+sx*l, b); ctx.lineTo(a, b); ctx.lineTo(a, b+sy*l); });
   ctx.stroke();
 }
+function wrap(str, x, y, maxW, size, maxLines){
+  ctx.font = `500 ${size}px "JetBrains Mono", monospace`;
+  const words = str.split(' '); let line = '', n = 0;
+  for (const wd of words) {
+    const t = line ? line + ' ' + wd : wd;
+    if (ctx.measureText(t).width > maxW && line) { txt(line, x, y + n*size*1.3, size, DIM); n++; line = wd; if (n >= maxLines) return; }
+    else line = t;
+  }
+  if (line && n < maxLines) txt(line, x, y + n*size*1.3, size, DIM);
+}
 function panel(x, y, w, h, title, right, s){
   ctx.fillStyle = 'rgba(8,10,12,.72)'; ctx.fillRect(x, y, w, h);
   ctx.strokeStyle = 'rgba(255,59,48,.55)'; ctx.lineWidth = 1.5*s; ctx.strokeRect(x, y, w, h);
@@ -246,18 +297,27 @@ function draw(W, H, t){
   ctx.fillStyle = 'rgba(0,0,0,.08)';
   for (let y = 0; y < H; y += 4*s) ctx.fillRect(0, y, W, 1*s);
 
-  /* fordon */
-  let target = null;
+  /* objekt */
+  const CX = W/2, CY = H/2;
+  let target = null, td = Infinity;
   for (const tr of state.tracks) {
     for (let i = 0; i < 4; i++) tr.draw[i] += (tr.box[i] - tr.draw[i]) * .35;
-    const [x,y,w,h] = tr.draw, col = tr.plate ? AMB : RED;
-    ctx.fillStyle = tr.plate ? 'rgba(255,180,0,.07)' : 'rgba(255,59,48,.06)'; ctx.fillRect(x, y, w, h);
+    const [x,y,w,h] = tr.draw, o = OBJ[tr.cls], isVeh = !!VEH[tr.cls];
+    const col = tr.plate ? AMB : colOf(tr.cls);
     corners(x, y, w, h, Math.min(w,h)*.18, col, 3*s);
-    const lab = `VEH ${pad(tr.id,3)} // ${VEH[tr.cls]} ${(tr.score*100|0)}%`;
-    txt(lab, x, y - 10*s, 18*s, col, 'left', 700);
-    txt(tr.plate ? `PLATE ${tr.plate}` : tr.reading ? 'LÄSER PLÅT…' : (tr.moving > .4 ? 'RÖRLIG' : 'PARKERAD'), x, y + h + 24*s, 17*s, tr.plate ? AMB : INK);
-    if (!target || w*h > target.draw[2]*target.draw[3]) target = tr;
+    txt(`${pad(tr.id,3)} // ${o[0]} ${(tr.score*100|0)}%`, x, y - 10*s, 18*s, col, 'left', 700);
+    const sub = isVeh ? (tr.plate ? `PLATE ${tr.plate}` : tr.reading ? 'LÄSER PLÅT…' : (tr.moving > .4 ? 'RÖRLIG' : 'STILLA')) : o[1] + (tr.moving > .4 ? ' // RÖRLIG' : '');
+    txt(sub, x, y + h + 24*s, 17*s, tr.plate ? AMB : INK);
+    // mål = objektet som hårkorset pekar på (eller närmast mitten)
+    const inside = CX > x && CX < x+w && CY > y && CY < y+h;
+    const d = Math.hypot(x + w/2 - CX, y + h/2 - CY) * (inside ? .2 : 1) + (inside ? 0 : 400*s);
+    if (d < td) { td = d; target = tr; }
   }
+  if (target) { const [x,y,w,h] = target.draw; ctx.strokeStyle = colOf(target.cls); ctx.lineWidth = 1.5*s; ctx.setLineDash([8*s,6*s]); ctx.strokeRect(x-6*s, y-6*s, w+12*s, h+12*s); ctx.setLineDash([]); }
+  /* hårkors */
+  ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2*s; ctx.beginPath();
+  [[-1,0],[1,0],[0,-1],[0,1]].forEach(([a,b]) => { ctx.moveTo(CX + a*12*s, CY + b*12*s); ctx.lineTo(CX + a*40*s, CY + b*40*s); });
+  ctx.stroke(); ctx.beginPath(); ctx.arc(CX, CY, 3*s, 0, 7); ctx.fillStyle = RED; ctx.fill();
   if (state.ocrBusy) { const sy = (t/6) % H; ctx.fillStyle = 'rgba(255,59,48,.25)'; ctx.fillRect(0, sy, W, 2*s); }
 
   /* topp vänster */
@@ -280,25 +340,33 @@ function draw(W, H, t){
   const recOn = !!state.rec;
   txt(recOn ? `● REC ${hms((Date.now()-state.recStart)/1000)}` : 'LIVE // STANDBY', R, y, 24*s, recOn && (t/500|0)%2 ? RED : recOn ? '#fff' : INK, 'right', 700); y += lh;
   const mov = state.tracks.filter(x => x.moving > .4).length;
-  txt(`VEH ${pad(state.tracks.length,2)}  RÖRLIGA ${pad(mov,2)}`, R, y, 18*s, INK, 'right'); y += lh;
+  const nVeh = state.tracks.filter(x => VEH[x.cls]).length, nPer = state.tracks.filter(x => x.cls === 'person').length;
+  txt(`OBJ ${pad(state.tracks.length,2)}  PERS ${pad(nPer,2)}  VEH ${pad(nVeh,2)}`, R, y, 18*s, INK, 'right'); y += lh;
+  txt(`RÖRLIGA ${pad(mov,2)}`, R, y, 18*s, INK, 'right'); y += lh;
   txt(`PLÅTAR ${pad(state.reads.length,2)}  ${!state.ocrOn ? 'OCR AV' : state.ocr ? 'OCR PÅ' : state.ocrFail ? 'OCR FEL' : 'OCR LADDAR'}`, R, y, 18*s, state.ocrOn ? AMB : DIM, 'right'); y += lh;
   txt(`DET ${state.fps.toFixed(1)} HZ // ${(state.backend||'').toUpperCase()}`, R, y, 16*s, DIM, 'right');
 
   /* nederkant */
   const portrait = H > W, pw = portrait ? W - 2*m : Math.min(W*.42, 820*s), ph = 300*s;
   const py = H - ph - (portrait ? 150*s : 110*s);
-  panel(m, py, portrait ? pw*.42 : pw*.75, ph, 'MÅLFORDON', target ? `VEH ${pad(target.id,3)}` : '', s);
+  const lw = portrait ? pw*.42 : pw*.75;
+  panel(m, py, lw, ph, 'MÅL', target ? `OBJ ${pad(target.id,3)}` : '', s);
   const tx = m + 14*s;
   if (target) {
-    txt(`${VEH[target.cls]} // ${target.moving > .4 ? 'RÖRLIG' : 'PARKERAD'}`, tx, py + 72*s, 20*s, INK, 'left', 700);
-    txt(target.plate ? target.plate : target.reading ? 'LÄSER…' : 'ID PÅGÅR', tx, py + 130*s, 40*s, target.plate ? AMB : DIM, 'left', 700);
+    const o = OBJ[target.cls], isVeh = !!VEH[target.cls];
+    txt(`${o[1]} // ${target.moving > .4 ? 'RÖRLIG' : 'STILLA'}`, tx, py + 72*s, 18*s, colOf(target.cls), 'left', 700);
+    const big = isVeh && target.plate ? target.plate : o[0];
+    let fs = 40*s; ctx.font = `700 ${fs}px "JetBrains Mono", monospace`;
+    while (ctx.measureText(big).width > lw - 28*s && fs > 18*s) { fs -= 2*s; ctx.font = `700 ${fs}px "JetBrains Mono", monospace`; }
+    txt(big, tx, py + 122*s, fs, isVeh && target.plate ? AMB : INK, 'left', 700);
+    wrap(isVeh && !target.plate ? (target.reading ? 'Läser nummerplåt…' : o[2]) : isVeh ? `${o[0]} med avläst plåt.` : o[2], tx, py + 154*s, lw - 28*s, 16*s, 2);
     const conf = target.plate ? target.pconf : target.score;
-    txt(`CONF ${conf.toFixed(2)}`, tx, py + 180*s, 18*s, DIM);
-    const bw = (portrait ? pw*.42 : pw*.75) - 28*s;
-    ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fillRect(tx, py + 196*s, bw, 8*s);
-    ctx.fillStyle = target.plate ? AMB : RED; ctx.fillRect(tx, py + 196*s, bw*conf, 8*s);
-    txt(`SPÅRAD ${((performance.now()-target.born)/1000).toFixed(1)} S`, tx, py + 250*s, 17*s, DIM);
-  } else txt('INGET FORDON', tx, py + 130*s, 26*s, DIM);
+    txt(`CONF ${conf.toFixed(2)}`, tx, py + 214*s, 16*s, DIM);
+    const bw = lw - 28*s;
+    ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.fillRect(tx, py + 226*s, bw, 8*s);
+    ctx.fillStyle = target.plate ? AMB : RED; ctx.fillRect(tx, py + 226*s, bw*conf, 8*s);
+    txt(`SPÅRAD ${((performance.now()-target.born)/1000).toFixed(1)} S`, tx, py + 270*s, 16*s, DIM);
+  } else txt('INGET OBJEKT', tx, py + 130*s, 26*s, DIM);
 
   const rx = portrait ? m + pw*.44 : m + pw*.78, rw = portrait ? pw*.56 : Math.min(W - rx - m, 900*s);
   if (rw > 200*s) {
@@ -316,7 +384,10 @@ function draw(W, H, t){
     });
     if (!state.reads.length) txt('INVÄNTAR AVLÄSNING', rx + 14*s, py + ph/2 + 10*s, 18*s, DIM);
   }
-  txt(`DETECT // VEH ${state.tracks.length}  MOVING ${mov}  PLATE ${state.reads.length}  F${pad(state.frame % 10000, 4)}`, m, H - (portrait ? 110*s : 70*s), 16*s, DIM);
+  const cnt = {}; state.tracks.forEach(x => { const n = OBJ[x.cls][0]; cnt[n] = (cnt[n]||0) + 1; });
+  const scene = Object.entries(cnt).sort((a,b) => b[1]-a[1]).map(([n,c]) => `${c} ${n}`).join(', ');
+  txt(`I BILD: ${scene || 'INGET IDENTIFIERAT'}`, m, py - 18*s, 18*s, INK, 'left', 700);
+  txt(`DETECT // OBJ ${state.tracks.length}  MOVING ${mov}  PLATE ${state.reads.length}  F${pad(state.frame % 10000, 4)}`, m, H - (portrait ? 110*s : 70*s), 16*s, DIM);
 }
 
 /* ---------- Inspelning ---------- */
